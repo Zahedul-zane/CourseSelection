@@ -117,6 +117,9 @@
                         </div>
 
                         <div class="timetable-actions">
+                            <button id="customWorkTimeBtn" class="unique-btn secondary-btn" title="Set a custom work time">
+                                💼 Work Time
+                            </button>
                             <button id="printTimetableBtn" class="unique-btn secondary-btn" title="Print or save as PDF">
                                 🖨️ Print / PDF
                             </button>
@@ -362,6 +365,56 @@
             </div>
             <div class="modal-footer">
                 <button id="copyListBtn" class="unique-btn">Copy to Clipboard</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal for Custom Work Schedule -->
+    <div id="customWorkModal" class="modal-overlay" role="dialog" aria-modal="true" aria-labelledby="customWorkModalTitle">
+        <div class="modal-content glass-panel custom-work-modal-content">
+            <div class="modal-header">
+                <div class="custom-work-modal-heading">
+                    <span class="custom-work-modal-icon" aria-hidden="true">💼</span>
+                    <div>
+                        <h2 id="customWorkModalTitle">Custom work time</h2>
+                        <p>Add a recurring block to your weekly timetable.</p>
+                    </div>
+                </div>
+                <button class="close-modal" id="closeCustomWorkModal" type="button" aria-label="Close">&times;</button>
+            </div>
+            <div class="modal-body custom-work-modal-body">
+                <form id="customWorkForm" class="custom-work-form">
+                    <div class="custom-work-form-section">
+                        <label for="customWorkLabel" class="custom-work-field-label">Block name</label>
+                        <input id="customWorkLabel" type="text" maxlength="30" value="Work" placeholder="Work, class, or personal time" required>
+                    </div>
+                    <div class="custom-work-time-row">
+                        <div class="custom-work-form-section">
+                            <label for="customWorkStart" class="custom-work-field-label">Starts</label>
+                            <input id="customWorkStart" type="time" value="09:00" required>
+                        </div>
+                        <div class="custom-work-form-section">
+                            <label for="customWorkEnd" class="custom-work-field-label">Ends</label>
+                            <input id="customWorkEnd" type="time" value="17:00" required>
+                        </div>
+                    </div>
+                    <fieldset class="custom-work-days">
+                        <legend>Days</legend>
+                        <label><input type="checkbox" name="customWorkDay" value="Sunday"><span>Sun</span></label>
+                        <label><input type="checkbox" name="customWorkDay" value="Monday"><span>Mon</span></label>
+                        <label><input type="checkbox" name="customWorkDay" value="Tuesday"><span>Tue</span></label>
+                        <label><input type="checkbox" name="customWorkDay" value="Wednesday"><span>Wed</span></label>
+                        <label><input type="checkbox" name="customWorkDay" value="Thursday"><span>Thu</span></label>
+                        <label><input type="checkbox" name="customWorkDay" value="Friday"><span>Fri</span></label>
+                        <label><input type="checkbox" name="customWorkDay" value="Saturday"><span>Sat</span></label>
+                    </fieldset>
+                    <p id="customWorkError" class="custom-work-error" role="alert" aria-live="polite"></p>
+                    <button type="submit" class="unique-btn custom-work-submit"><span>＋</span> Add work time</button>
+                </form>
+                <div class="custom-work-list-wrap">
+                    <h3>Added Work Times</h3>
+                    <div id="customWorkList"></div>
+                </div>
             </div>
         </div>
     </div>

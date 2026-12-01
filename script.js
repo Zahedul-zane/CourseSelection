@@ -3631,6 +3631,74 @@ const TIMETABLE_DAYS = [
   { name: "Saturday", code: "A" }
 ];
 
+function loadCustomWorks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("customWorkTimes"));
+    return Array.isArray(saved) ? saved.filter(entry =>
+      entry &&
+      typeof entry.label === "string" &&
+      Array.isArray(entry.dayNames) &&
+      Number.isFinite(entry.startMin) &&
+      Number.isFinite(entry.endMin) &&
+      entry.endMin > entry.startMin
+    ) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+let customWorks = loadCustomWorks();
+
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#039;");
+}
+
+function formatTimeFromMinutes(minutes) {
+  let hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  const period = hours >= 12 ? "PM" : "AM";
+  if (hours === 0) hours = 12;
+  if (hours > 12) hours -= 12;
+  return `${hours}:${String(mins).padStart(2, "0")} ${period}`;
+}
+
+function getCourseConflict(entry, ignoreEntryId = null) {
+  for (const courseStr of selected) {
+    const timing = extractTiming(courseStr);
+    if (!timing) continue;
+    const days = extractDays(courseStr);
+    if (!entry.dayNames.some(dayName => days.includes(TIMETABLE_DAYS.findIndex(day => day.name === dayName)))) continue;
+    if (timeRangesOverlap(entry.startMin, entry.endMin, timing.startMin, timing.endMin)) {
+      const code = courseStr.match(/^([A-Za-z0-9]+)/);
+      return `${code ? code[1] : "Course"} on ${entry.dayNames.filter(dayName =>
+        days.includes(TIMETABLE_DAYS.findIndex(day => day.name === dayName))
+      ).join(", ")}`;
+    }
+  }
+
+  for (const existing of customWorks) {
+    if (existing.id === ignoreEntryId) continue;
+    const sharedDay = entry.dayNames.find(dayName => existing.dayNames.includes(dayName));
+    if (sharedDay && timeRangesOverlap(entry.startMin, entry.endMin, existing.startMin, existing.endMin)) {
+      return `${existing.label} on ${sharedDay}`;
+    }
+  }
+  return null;
+}
+
+function saveCustomWorks() {
+  localStorage.setItem("customWorkTimes", JSON.stringify(customWorks));
+}
+
+function getActiveCustomWorks() {
+  return customWorks.filter(entry => !getCourseConflict(entry, entry.id));
+}
+
 function getDayIndex(dayLetter) {
   const dayMap = { 'S': 0, 'M': 1, 'T': 2, 'W': 3, 'R': 4, 'F': 5, 'A': 6 };
   return dayMap[dayLetter] !== undefined ? dayMap[dayLetter] : -1;
@@ -3708,6 +3776,24 @@ function renderSchedule() {
     }
   });
 
+  getActiveCustomWorks().forEach(entry => {
+    const overlapsStandard = STANDARD_TIMETABLE_SLOTS.some(slot =>
+      timeRangesOverlap(entry.startMin, entry.endMin, slot.start, slot.end)
+    );
+    if (!overlapsStandard) {
+      const alreadyAdded = activeSlots.some(s =>
+        s.start === entry.startMin && s.end === entry.endMin
+      );
+      if (!alreadyAdded) {
+        activeSlots.push({
+          label: `${entry.startTimeStr} – ${entry.endTimeStr}`,
+          start: entry.startMin,
+          end: entry.endMin
+        });
+      }
+    }
+  });
+
   // Sort slots by start time
   activeSlots.sort((a, b) => a.start - b.start);
 
@@ -3747,6 +3833,11 @@ function renderSchedule() {
     for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
       const matchingCourses = [];
       const seenSectionKeys = new Set();
+      const matchingWorks = getActiveCustomWorks().filter(entry =>
+        entry.dayNames.includes(TIMETABLE_DAYS[dayIdx].name) &&
+        timeRangesOverlap(entry.startMin, entry.endMin, slot.start, slot.end)
+      );
+      const workMatches = matchingWorks.length > 0;
 
       selected.forEach(courseStr => {
         const days = extractDays(courseStr);
@@ -3782,15 +3873,32 @@ function renderSchedule() {
         }
       });
 
+      if (workMatches) {
+        daysWithClasses.add(dayIdx);
+      }
+
       const cell = document.createElement("div");
 
-      if (matchingCourses.length === 0) {
+      if (!workMatches && matchingCourses.length === 0) {
         // Free Slot (matching reference screenshot)
         cell.className = "tt-slot-cell slot-free";
         const freeLabel = document.createElement("span");
         freeLabel.textContent = "Free";
         cell.appendChild(freeLabel);
-      } else if (matchingCourses.length === 1) {
+      } else if (workMatches && matchingCourses.length === 0) {
+        cell.className = "tt-slot-cell slot-work";
+        const firstWork = matchingWorks[0];
+        cell.title = `${firstWork.label}: ${firstWork.startTimeStr} - ${firstWork.endTimeStr}`;
+        cell.innerHTML = `
+            <div class="tt-work-header">
+              <span class="tt-work-label">${escapeHtml(firstWork.label)}</span>
+              <span class="tt-work-pill">Custom</span>
+            </div>
+            <div class="tt-work-footer">
+              <span class="tt-work-time">${firstWork.startTimeStr} - ${firstWork.endTimeStr}</span>
+            </div>
+        `;
+      } else if (!workMatches && matchingCourses.length === 1) {
         // Enrolled Slot (Theory = Blue, Lab = Purple)
         const c = matchingCourses[0];
         const isLab = c.classType === "lab";
@@ -3815,7 +3923,8 @@ function renderSchedule() {
         // Time Clash Slot (2 or more courses overlapping)
         totalClashSlots++;
         cell.className = "tt-slot-cell slot-clash";
-        cell.title = `Time clash between ${matchingCourses.length} courses!`;
+        const clashCount = matchingCourses.length;
+        cell.title = `Time clash between ${clashCount} courses!`;
 
         const itemsHtml = matchingCourses.map(c => `
           <div class="tt-clash-item ${c.classType}">
@@ -3830,7 +3939,7 @@ function renderSchedule() {
 
         cell.innerHTML = `
           <div class="tt-clash-header">
-            <span>⚠️ Clash (${matchingCourses.length})</span>
+            <span>⚠️ Clash (${clashCount})</span>
           </div>
           <div class="tt-clash-items">
             ${itemsHtml}
@@ -3922,6 +4031,116 @@ function renderSchedule() {
 
 // Attach Action Buttons Listeners
 function initTimetableActions() {
+  const customWorkBtn = document.getElementById("customWorkTimeBtn");
+  const customWorkModal = document.getElementById("customWorkModal");
+  const closeCustomWorkModal = document.getElementById("closeCustomWorkModal");
+  const customWorkForm = document.getElementById("customWorkForm");
+  const customWorkError = document.getElementById("customWorkError");
+  const customWorkList = document.getElementById("customWorkList");
+
+  function renderCustomWorkList() {
+    if (!customWorkList) return;
+    if (customWorks.length === 0) {
+      customWorkList.innerHTML = `<div class="custom-work-list-item"><span>No custom work times added.</span></div>`;
+      return;
+    }
+    customWorkList.innerHTML = customWorks.map(entry => {
+      const conflict = getCourseConflict(entry, entry.id);
+      return `
+        <div class="custom-work-list-item">
+          <span class="${conflict ? "custom-work-list-conflict" : ""}">
+            <strong>${escapeHtml(entry.label)}</strong><br>
+            ${entry.dayNames.join(", ")} · ${entry.startTimeStr} - ${entry.endTimeStr}
+            ${conflict ? `<br><span style="color:#dc2626">Conflict: ${escapeHtml(conflict)} — not used</span>` : ""}
+          </span>
+          <button type="button" class="custom-work-remove" data-work-id="${escapeHtml(entry.id)}">Remove</button>
+        </div>
+      `;
+    }).join("");
+  }
+
+  if (customWorkBtn && customWorkModal) {
+    customWorkBtn.onclick = () => {
+      renderCustomWorkList();
+      if (customWorkError) customWorkError.textContent = "";
+      customWorkModal.style.display = "flex";
+      document.getElementById("customWorkLabel")?.focus();
+    };
+  }
+  if (closeCustomWorkModal && customWorkModal) {
+    closeCustomWorkModal.onclick = () => {
+      customWorkModal.style.display = "none";
+    };
+  }
+  if (customWorkModal) {
+    customWorkModal.onclick = event => {
+      if (event.target === customWorkModal) customWorkModal.style.display = "none";
+    };
+  }
+
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && customWorkModal?.style.display === "flex") {
+      customWorkModal.style.display = "none";
+    }
+  });
+
+  if (customWorkList) {
+    customWorkList.onclick = event => {
+      const removeBtn = event.target.closest("[data-work-id]");
+      if (!removeBtn) return;
+      customWorks = customWorks.filter(entry => entry.id !== removeBtn.dataset.workId);
+      saveCustomWorks();
+      renderCustomWorkList();
+      renderSchedule();
+    };
+  }
+
+  if (customWorkForm) {
+    customWorkForm.onsubmit = event => {
+      event.preventDefault();
+      const label = document.getElementById("customWorkLabel").value.trim() || "Work";
+      const startInput = document.getElementById("customWorkStart").value;
+      const endInput = document.getElementById("customWorkEnd").value;
+      const dayNames = Array.from(document.querySelectorAll("input[name='customWorkDay']:checked"))
+        .map(input => input.value);
+
+      if (dayNames.length === 0) {
+        customWorkError.textContent = "Select at least one day.";
+        return;
+      }
+
+      const [startHours, startMinutes] = startInput.split(":").map(Number);
+      const [endHours, endMinutes] = endInput.split(":").map(Number);
+      const startMin = startHours * 60 + startMinutes;
+      const endMin = endHours * 60 + endMinutes;
+      if (endMin <= startMin) {
+        customWorkError.textContent = "End time must be later than start time.";
+        return;
+      }
+
+      const entry = {
+        id: `work-${Date.now()}`,
+        label,
+        dayNames,
+        startMin,
+        endMin,
+        startTimeStr: formatTimeFromMinutes(startMin),
+        endTimeStr: formatTimeFromMinutes(endMin)
+      };
+      const conflict = getCourseConflict(entry) || getCourseConflict(entry, entry.id);
+      if (conflict) {
+        customWorkError.textContent = `This time conflicts with ${conflict}. It was not added.`;
+        return;
+      }
+
+      customWorkError.textContent = "";
+      customWorks.push(entry);
+      saveCustomWorks();
+      renderCustomWorkList();
+      renderSchedule();
+    };
+  }
+
   const printBtn = document.getElementById("printTimetableBtn");
   if (printBtn) {
     printBtn.onclick = () => window.print();
@@ -3948,8 +4167,8 @@ function initTimetableActions() {
   const copyTextBtn = document.getElementById("copyTimetableTextBtn");
   if (copyTextBtn) {
     copyTextBtn.onclick = () => {
-      if (selected.length === 0) {
-        alert("Select courses first to generate a routine summary.");
+      if (selected.length === 0 && getActiveCustomWorks().length === 0) {
+        alert("Set work time or select courses to generate a routine summary.");
         return;
       }
       const uniqueKeys = Array.from(new Set(selected.map(c => getSectionKey(c))));
@@ -3978,9 +4197,15 @@ function initTimetableActions() {
           }
         });
 
-        if (dayClasses.length > 0) {
+        const matchingWorks = getActiveCustomWorks().filter(entry =>
+          entry.dayNames.includes(TIMETABLE_DAYS[dayIdx].name)
+        );
+        if (dayClasses.length > 0 || matchingWorks.length > 0) {
           dayClasses.sort((a, b) => a.startMin - b.startMin);
           text += `📅 ${TIMETABLE_DAYS[dayIdx].name}:\n`;
+          matchingWorks.forEach(entry => {
+            text += `   • ${entry.label} [Custom Work] [${entry.startTimeStr} - ${entry.endTimeStr}]\n`;
+          });
           dayClasses.forEach(c => {
             text += `   • ${c.secKey} [${c.typeLabel}] [${c.time}]\n`;
           });
