@@ -1004,6 +1004,70 @@ button.btn-remove:hover {
   animation: slotPopIn 0.28s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
+.tt-slot-cell.slot-events {
+  padding: 7px;
+  gap: 6px;
+  justify-content: flex-start;
+  overflow: auto;
+}
+
+.tt-slot-cell.slot-events.slot-clash {
+  background: linear-gradient(135deg, rgba(239, 68, 68, 0.12), rgba(185, 28, 28, 0.18));
+  border: 2px solid #ef4444;
+  box-shadow: 0 0 16px rgba(239, 68, 68, 0.28);
+}
+
+.tt-event-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.2);
+}
+
+.tt-event-card.theory {
+  background: linear-gradient(135deg, #1d4ed8, #2563eb 55%, #3b82f6);
+}
+
+.tt-event-card.lab {
+  background: linear-gradient(135deg, #5b21b6, #7c3aed 55%, #9333ea);
+}
+
+.tt-event-card.work {
+  background: linear-gradient(135deg, #047857, #059669 55%, #10b981);
+}
+
+.tt-event-card.is-clash {
+  outline: 2px solid #ef4444;
+  outline-offset: -2px;
+}
+
+.tt-event-heading,
+.tt-event-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 0;
+}
+
+.tt-event-time {
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.tt-event-footer .tt-faculty-badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tt-work-header,
 .tt-work-footer {
   display: flex;

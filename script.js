@@ -3753,54 +3753,76 @@ function renderSchedule() {
   const grid = document.getElementById("scheduleGrid");
   if (!grid) return;
 
-  // Clear previous grid
   grid.innerHTML = "";
 
-  // Check if any enrolled courses require extended / non-standard slots
-  const activeSlots = [...STANDARD_TIMETABLE_SLOTS];
-  selected.forEach(course => {
-    const timing = extractTiming(course);
-    if (!timing) return;
-    const overlapsStandard = STANDARD_TIMETABLE_SLOTS.some(slot =>
-      timeRangesOverlap(timing.startMin, timing.endMin, slot.start, slot.end)
-    );
-    if (!overlapsStandard) {
-      const alreadyAdded = activeSlots.some(s => s.start === timing.startMin && s.end === timing.endMin);
-      if (!alreadyAdded) {
-        activeSlots.push({
-          label: `${timing.startTimeStr} – ${timing.endTimeStr}`,
-          start: timing.startMin,
-          end: timing.endMin
-        });
-      }
-    }
+  const courseMeetings = [];
+  const seenMeetings = new Set();
+  Array.from(new Set(selected)).forEach(courseStr => {
+    const timing = extractTiming(courseStr);
+    if (!timing || timing.endMin <= timing.startMin) return;
+
+    const sectionKey = getSectionKey(courseStr);
+    const codeMatch = courseStr.match(/^([A-Za-z0-9-]+)/);
+    const sectionMatch = courseStr.match(/\((Sec\s+[^)]+)\)/i);
+    const facultyMatch = courseStr.match(/- (.+?)\s*\[/);
+    const durationMin = timing.endMin - timing.startMin;
+    const classType = durationMin > 90 ? "lab" : "theory";
+
+    extractDays(courseStr).forEach(dayIdx => {
+      const meetingKey = `${sectionKey}|${dayIdx}|${timing.startMin}|${timing.endMin}`;
+      if (seenMeetings.has(meetingKey)) return;
+      seenMeetings.add(meetingKey);
+      courseMeetings.push({
+        courseStr,
+        sectionKey,
+        dayIdx,
+        startMin: timing.startMin,
+        endMin: timing.endMin,
+        timingStr: `${timing.startTimeStr} - ${timing.endTimeStr}`,
+        courseCode: codeMatch ? codeMatch[1] : "COURSE",
+        section: sectionMatch ? sectionMatch[1] : "",
+        faculty: facultyMatch ? facultyMatch[1] : "TBA",
+        durationMin,
+        classType
+      });
+    });
   });
 
-  getActiveCustomWorks().forEach(entry => {
+  const activeWorks = getActiveCustomWorks();
+  const activeSlots = [...STANDARD_TIMETABLE_SLOTS];
+  const firstStandardStart = Math.min(...STANDARD_TIMETABLE_SLOTS.map(slot => slot.start));
+  const lastStandardEnd = Math.max(...STANDARD_TIMETABLE_SLOTS.map(slot => slot.end));
+  const addExtendedSlot = (start, end) => {
     const overlapsStandard = STANDARD_TIMETABLE_SLOTS.some(slot =>
-      timeRangesOverlap(entry.startMin, entry.endMin, slot.start, slot.end)
+      timeRangesOverlap(start, end, slot.start, slot.end)
     );
-    if (!overlapsStandard) {
-      const alreadyAdded = activeSlots.some(s =>
-        s.start === entry.startMin && s.end === entry.endMin
+    const extendedRanges = overlapsStandard
+      ? [
+          ...(start < firstStandardStart ? [[start, Math.min(end, firstStandardStart)]] : []),
+          ...(end > lastStandardEnd ? [[Math.max(start, lastStandardEnd), end]] : [])
+        ]
+      : [[start, end]];
+
+    extendedRanges.forEach(([extendedStart, extendedEnd]) => {
+      if (extendedEnd <= extendedStart) return;
+      const alreadyAdded = activeSlots.some(slot =>
+        slot.start === extendedStart && slot.end === extendedEnd
       );
       if (!alreadyAdded) {
         activeSlots.push({
-          label: `${entry.startTimeStr} – ${entry.endTimeStr}`,
-          start: entry.startMin,
-          end: entry.endMin
+          label: `${formatTimeFromMinutes(extendedStart)} – ${formatTimeFromMinutes(extendedEnd)}`,
+          start: extendedStart,
+          end: extendedEnd
         });
       }
-    }
-  });
+    });
+  };
+  courseMeetings.forEach(meeting => addExtendedSlot(meeting.startMin, meeting.endMin));
+  activeWorks.forEach(entry => addExtendedSlot(entry.startMin, entry.endMin));
 
-  // Sort slots by start time
   activeSlots.sort((a, b) => a.start - b.start);
-
-  // Today's day index (0 = Sun, 1 = Mon, ..., 6 = Sat)
   const todayIdx = new Date().getDay();
 
-  // 1. Render Top Header Row (Column 0: Time Period, Columns 1..7: Sunday..Saturday)
   const cornerHeader = document.createElement("div");
   cornerHeader.className = "tt-col-header corner-header";
   cornerHeader.textContent = "Time Period";
@@ -3816,161 +3838,124 @@ function renderSchedule() {
     grid.appendChild(dayHeader);
   });
 
-  // Track clashes, busy days, and total minutes for stats toolbar
-  let totalClashSlots = 0;
-  const daysWithClasses = new Set();
-  let totalMinutes = 0;
+  const conflictingPairs = new Set();
+  for (let i = 0; i < courseMeetings.length; i++) {
+    for (let j = i + 1; j < courseMeetings.length; j++) {
+      const first = courseMeetings[i];
+      const second = courseMeetings[j];
+      if (
+        first.dayIdx === second.dayIdx &&
+        first.sectionKey !== second.sectionKey &&
+        timeRangesOverlap(first.startMin, first.endMin, second.startMin, second.endMin)
+      ) {
+        const pairKey = [first.sectionKey, second.sectionKey].sort().join("|");
+        conflictingPairs.add(`${first.dayIdx}|${pairKey}`);
+      }
+    }
+  }
 
-  // 2. Render Each Row (Time Period Header + 7 Day Cells)
+  const daysWithClasses = new Set();
   activeSlots.forEach(slot => {
-    // Time Period Label (Column 0)
     const timeCell = document.createElement("div");
     timeCell.className = "tt-time-cell";
     timeCell.textContent = slot.label;
     grid.appendChild(timeCell);
 
-    // 7 Day Cells (Columns 1 to 7)
     for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
-      const matchingCourses = [];
-      const seenSectionKeys = new Set();
-      const matchingWorks = getActiveCustomWorks().filter(entry =>
+      const matchingCourses = courseMeetings.filter(meeting =>
+        meeting.dayIdx === dayIdx &&
+        timeRangesOverlap(meeting.startMin, meeting.endMin, slot.start, slot.end)
+      );
+      const matchingWorks = activeWorks.filter(entry =>
         entry.dayNames.includes(TIMETABLE_DAYS[dayIdx].name) &&
         timeRangesOverlap(entry.startMin, entry.endMin, slot.start, slot.end)
       );
-      const workMatches = matchingWorks.length > 0;
-
-      selected.forEach(courseStr => {
-        const days = extractDays(courseStr);
-        if (!days.includes(dayIdx)) return;
-
-        const timing = extractTiming(courseStr);
-        if (!timing) return;
-
-        if (timeRangesOverlap(timing.startMin, timing.endMin, slot.start, slot.end)) {
-          const itemKey = `${courseStr}_${dayIdx}_${slot.start}_${slot.end}`;
-          if (!seenSectionKeys.has(itemKey)) {
-            seenSectionKeys.add(itemKey);
-            const codeMatch = courseStr.match(/^([A-Za-z0-9]+)/);
-            const secMatch = courseStr.match(/\((Sec\s+\d+)\)/);
-            const facMatch = courseStr.match(/- ([A-Za-z0-9]+)\s*\[/);
-            const durationMin = Math.max(0, timing.endMin - timing.startMin);
-            const isLab = durationMin > 90; // > 1:30h is Lab (purple), <= 1:30h is Theory (blue)
-            const classType = isLab ? "lab" : "theory";
-
-            matchingCourses.push({
-              fullString: courseStr,
-              sectionKey: getSectionKey(courseStr),
-              courseCode: codeMatch ? codeMatch[1] : "COURSE",
-              section: secMatch ? secMatch[1] : "",
-              faculty: facMatch ? facMatch[1] : "TBA",
-              timingStr: `${timing.startTimeStr} - ${timing.endTimeStr}`,
-              durationMin: durationMin,
-              classType: classType
-            });
-
-            daysWithClasses.add(dayIdx);
-          }
-        }
-      });
-
-      if (workMatches) {
-        daysWithClasses.add(dayIdx);
-      }
+      const conflictingCourses = matchingCourses.filter(course =>
+        matchingCourses.some(other =>
+          other !== course &&
+          other.sectionKey !== course.sectionKey &&
+          timeRangesOverlap(course.startMin, course.endMin, other.startMin, other.endMin)
+        )
+      );
+      const hasClash = conflictingCourses.length > 0;
+      const hasEvents = matchingCourses.length > 0 || matchingWorks.length > 0;
+      if (hasEvents) daysWithClasses.add(dayIdx);
 
       const cell = document.createElement("div");
-
-      if (!workMatches && matchingCourses.length === 0) {
-        // Free Slot (matching reference screenshot)
+      if (!hasEvents) {
         cell.className = "tt-slot-cell slot-free";
         const freeLabel = document.createElement("span");
         freeLabel.textContent = "Free";
         cell.appendChild(freeLabel);
-      } else if (workMatches && matchingCourses.length === 0) {
-        cell.className = "tt-slot-cell slot-work";
-        const firstWork = matchingWorks[0];
-        cell.title = `${firstWork.label}: ${firstWork.startTimeStr} - ${firstWork.endTimeStr}`;
-        cell.innerHTML = `
-            <div class="tt-work-header">
-              <span class="tt-work-label">${escapeHtml(firstWork.label)}</span>
-              <span class="tt-work-pill">Custom</span>
-            </div>
-            <div class="tt-work-footer">
-              <span class="tt-work-time">${firstWork.startTimeStr} - ${firstWork.endTimeStr}</span>
-            </div>
-        `;
-      } else if (!workMatches && matchingCourses.length === 1) {
-        // Enrolled Slot (Theory = Blue, Lab = Purple)
-        const c = matchingCourses[0];
-        const isLab = c.classType === "lab";
-        cell.className = `tt-slot-cell slot-enrolled ${isLab ? "slot-lab" : "slot-theory"}`;
-        cell.title = `${c.sectionKey} [${isLab ? "LAB" : "THEORY"}: ${c.timingStr}]`;
-
-        cell.innerHTML = `
-          <div class="tt-card-header">
-            <span class="tt-course-code">${c.courseCode}</span>
-            <span class="tt-type-pill ${c.classType}">${isLab ? "Lab" : "Theory"}</span>
-          </div>
-          <div class="tt-card-body">
-            <span class="tt-sec-badge">${c.section}</span>
-            <span class="tt-card-time">${c.timingStr}</span>
-          </div>
-          <div class="tt-card-footer">
-            <span class="tt-faculty-badge">${c.faculty}</span>
-            <button class="tt-card-drop-btn" title="Drop ${c.courseCode}" onclick="event.stopPropagation(); dropSectionByKey('${c.sectionKey.replace(/'/g, "\\'")}')">✕</button>
-          </div>
-        `;
       } else {
-        // Time Clash Slot (2 or more courses overlapping)
-        totalClashSlots++;
-        cell.className = "tt-slot-cell slot-clash";
-        const clashCount = matchingCourses.length;
-        cell.title = `Time clash between ${clashCount} courses!`;
+        cell.className = `tt-slot-cell slot-events${hasClash ? " slot-clash" : ""}`;
+        const eventLabels = matchingCourses.map(course => course.sectionKey)
+          .concat(matchingWorks.map(work => work.label));
+        cell.title = hasClash
+          ? `Time clash: ${conflictingCourses.map(course => course.sectionKey).join(", ")}`
+          : eventLabels.join(", ");
 
-        const itemsHtml = matchingCourses.map(c => `
-          <div class="tt-clash-item ${c.classType}">
-            <div class="tt-clash-info">
-              <span class="tt-clash-course">${c.courseCode}</span>
-              <span class="tt-clash-type-badge ${c.classType}">${c.classType === "lab" ? "Lab" : "Theory"}</span>
-              <span class="tt-clash-sec">${c.section}</span>
-            </div>
-            <button class="tt-clash-drop" title="Drop ${c.courseCode}" onclick="event.stopPropagation(); dropSectionByKey('${c.sectionKey.replace(/'/g, "\\'")}')">✕</button>
-          </div>
-        `).join("");
-
-        cell.innerHTML = `
-          <div class="tt-clash-header">
-            <span>⚠️ Clash (${clashCount})</span>
-          </div>
-          <div class="tt-clash-items">
-            ${itemsHtml}
-          </div>
-        `;
+        const eventMarkup = [];
+        matchingCourses.forEach(course => {
+          const isLab = course.classType === "lab";
+          const continues = course.startMin < slot.start;
+          const isConflicting = conflictingCourses.includes(course);
+          eventMarkup.push(`
+            <article class="tt-event-card ${course.classType}${isConflicting ? " is-clash" : ""}">
+              <div class="tt-event-heading">
+                <span class="tt-course-code">${escapeHtml(course.courseCode)}</span>
+                <span class="tt-type-pill ${course.classType}">${isLab ? "Lab" : "Theory"}</span>
+              </div>
+              <span class="tt-sec-badge">${escapeHtml(course.section)}</span>
+              <span class="tt-event-time">${continues ? "Continues · " : ""}${escapeHtml(course.timingStr)}</span>
+              <div class="tt-event-footer">
+                <span class="tt-faculty-badge">${escapeHtml(course.faculty)}</span>
+                <button type="button" class="tt-card-drop-btn" data-section-key="${escapeHtml(course.sectionKey)}" title="Drop ${escapeHtml(course.courseCode)}">✕</button>
+              </div>
+            </article>
+          `);
+        });
+        matchingWorks.forEach(work => {
+          const continues = work.startMin < slot.start;
+          eventMarkup.push(`
+            <article class="tt-event-card work">
+              <div class="tt-event-heading">
+                <span class="tt-work-label">${escapeHtml(work.label)}</span>
+                <span class="tt-work-pill">Custom</span>
+              </div>
+              <span class="tt-event-time">${continues ? "Continues · " : ""}${escapeHtml(work.startTimeStr)} - ${escapeHtml(work.endTimeStr)}</span>
+            </article>
+          `);
+        });
+        if (hasClash) {
+          cell.insertAdjacentHTML("beforeend", `<div class="tt-clash-header">Time clash</div>`);
+        }
+        cell.insertAdjacentHTML("beforeend", eventMarkup.join(""));
       }
 
       grid.appendChild(cell);
     }
   });
 
-  // Calculate unique section count, theory/lab breakdown & weekly study hours
-  const uniqueSelectedSections = new Set(selected.map(c => getSectionKey(c)));
-  let theoryCount = 0;
-  let labCount = 0;
+  if (!grid.dataset.dropHandlerBound) {
+    grid.addEventListener("click", event => {
+      const button = event.target.closest("[data-section-key]");
+      if (button) window.dropSectionByKey(button.dataset.sectionKey);
+    });
+    grid.dataset.dropHandlerBound = "true";
+  }
 
-  selected.forEach(courseStr => {
-    const timing = extractTiming(courseStr);
-    if (timing) {
-      const days = extractDays(courseStr);
-      const duration = timing.endMin - timing.startMin;
-      totalMinutes += duration * (days.length || 1);
-      if (duration > 90) {
-        labCount++;
-      } else {
-        theoryCount++;
-      }
-    }
-  });
+  const uniqueSelectedSections = new Set(selected.map(courseStr => getSectionKey(courseStr)));
+  const theorySections = new Set(courseMeetings
+    .filter(meeting => meeting.classType === "theory")
+    .map(meeting => meeting.sectionKey));
+  const labSections = new Set(courseMeetings
+    .filter(meeting => meeting.classType === "lab")
+    .map(meeting => meeting.sectionKey));
+  const totalMinutes = courseMeetings.reduce((total, meeting) =>
+    total + meeting.durationMin, 0
+  );
 
-  // 3. Update Timetable Stats Toolbar
   const enrolledCountEl = document.getElementById("ttEnrolledCount");
   if (enrolledCountEl) {
     enrolledCountEl.textContent = `${uniqueSelectedSections.size} Class${uniqueSelectedSections.size !== 1 ? 'es' : ''}`;
@@ -3978,12 +3963,12 @@ function renderSchedule() {
 
   const theoryCountEl = document.getElementById("ttTheoryCount");
   if (theoryCountEl) {
-    theoryCountEl.textContent = `${theoryCount} Theory`;
+    theoryCountEl.textContent = `${theorySections.size} Theory`;
   }
 
   const labCountEl = document.getElementById("ttLabCount");
   if (labCountEl) {
-    labCountEl.textContent = `${labCount} Lab`;
+    labCountEl.textContent = `${labSections.size} Lab`;
   }
 
   const hoursEl = document.getElementById("ttWeeklyHours");
@@ -3995,9 +3980,9 @@ function renderSchedule() {
   const clashChip = document.getElementById("ttClashChip");
   const clashStatusEl = document.getElementById("ttClashStatus");
   if (clashChip && clashStatusEl) {
-    if (totalClashSlots > 0) {
+    if (conflictingPairs.size > 0) {
       clashChip.classList.add("clash-active");
-      clashStatusEl.textContent = `⚠️ ${totalClashSlots} Clash${totalClashSlots > 1 ? 'es' : ''}`;
+      clashStatusEl.textContent = `⚠️ ${conflictingPairs.size} Clash${conflictingPairs.size !== 1 ? 'es' : ''}`;
     } else {
       clashChip.classList.remove("clash-active");
       clashStatusEl.textContent = "No Clashes";
@@ -4025,7 +4010,7 @@ function renderSchedule() {
   // Update hint banner visibility
   const hintBanner = document.getElementById("timetableHintBanner");
   if (hintBanner) {
-    hintBanner.style.display = uniqueSelectedSections.size === 0 ? "flex" : "none";
+    hintBanner.style.display = uniqueSelectedSections.size === 0 && activeWorks.length === 0 ? "flex" : "none";
   }
 }
 
@@ -4173,7 +4158,7 @@ function initTimetableActions() {
       }
       const uniqueKeys = Array.from(new Set(selected.map(c => getSectionKey(c))));
       let text = "========================================\n";
-      text += "   EWU WEEKLY TIMETABLE (FALL 2026)\n";
+      text += "   EWU WEEKLY TIMETABLE (SPRING 2027)\n";
       text += "========================================\n\n";
 
       for (let dayIdx = 0; dayIdx < 7; dayIdx++) {
