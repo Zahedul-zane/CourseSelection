@@ -1038,7 +1038,14 @@ button.btn-remove:hover {
 }
 
 .tt-event-card.work {
-  background: linear-gradient(135deg, #047857, #059669 55%, #10b981);
+  background: linear-gradient(
+    135deg,
+    hsl(var(--work-hue), 74%, 27%),
+    hsl(var(--work-hue), 74%, 33%) 55%,
+    hsl(var(--work-hue), 70%, 38%)
+  );
+  border-color: hsla(var(--work-hue), 90%, 82%, 0.55);
+  box-shadow: 0 3px 12px hsla(var(--work-hue), 75%, 24%, 0.32);
 }
 
 .tt-event-card.is-clash {

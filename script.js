@@ -3631,9 +3631,27 @@ const TIMETABLE_DAYS = [
   { name: "Saturday", code: "A" }
 ];
 
+function getUniqueWorkHue(id, usedHues) {
+  let startHue = 0;
+  for (const character of String(id)) {
+    startHue = (startHue * 31 + character.charCodeAt(0)) % 360;
+  }
+
+  for (let offset = 0; offset < 360; offset++) {
+    const hue = (startHue + offset * 137) % 360;
+    if (!usedHues.has(hue)) {
+      usedHues.add(hue);
+      return hue;
+    }
+  }
+
+  return startHue;
+}
+
 function loadCustomWorks() {
   try {
     const saved = JSON.parse(localStorage.getItem("customWorkTimes"));
+    const usedHues = new Set();
     return Array.isArray(saved) ? saved.filter(entry =>
       entry &&
       typeof entry.label === "string" &&
@@ -3641,7 +3659,20 @@ function loadCustomWorks() {
       Number.isFinite(entry.startMin) &&
       Number.isFinite(entry.endMin) &&
       entry.endMin > entry.startMin
-    ) : [];
+    ).map(entry => {
+      const hasValidHue = Number.isInteger(entry.colorHue) &&
+        entry.colorHue >= 0 &&
+        entry.colorHue < 360 &&
+        !usedHues.has(entry.colorHue);
+      let colorHue;
+      if (hasValidHue) {
+        colorHue = entry.colorHue;
+        usedHues.add(colorHue);
+      } else {
+        colorHue = getUniqueWorkHue(entry.id || entry.label, usedHues);
+      }
+      return { ...entry, colorHue };
+    }) : [];
   } catch (_) {
     return [];
   }
@@ -3918,7 +3949,7 @@ function renderSchedule() {
         matchingWorks.forEach(work => {
           const continues = work.startMin < slot.start;
           eventMarkup.push(`
-            <article class="tt-event-card work">
+            <article class="tt-event-card work" style="--work-hue: ${work.colorHue}">
               <div class="tt-event-heading">
                 <span class="tt-work-label">${escapeHtml(work.label)}</span>
                 <span class="tt-work-pill">Custom</span>
@@ -4103,12 +4134,14 @@ function initTimetableActions() {
         return;
       }
 
+      const id = `work-${Date.now()}`;
       const entry = {
-        id: `work-${Date.now()}`,
+        id,
         label,
         dayNames,
         startMin,
         endMin,
+        colorHue: getUniqueWorkHue(id, new Set(customWorks.map(work => work.colorHue))),
         startTimeStr: formatTimeFromMinutes(startMin),
         endTimeStr: formatTimeFromMinutes(endMin)
       };
